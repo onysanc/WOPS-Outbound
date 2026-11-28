@@ -719,7 +719,7 @@
       <div id="bulletin-podium-PICK" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
 
       <div class="border border-slate-800 rounded-lg bg-slate-950 p-3">
-        <p class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">📈 14-Day Trend — Productivity · Speed · Accuracy</p>
+        <p class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">📈 Today — Productivity · Speed · Accuracy</p>
         <div class="h-56"><canvas id="bulletin-trend-chart-PICK"></canvas></div>
       </div>
     </div>
@@ -744,7 +744,7 @@
       <div id="bulletin-podium-CHECK" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
 
       <div class="border border-slate-800 rounded-lg bg-slate-950 p-3">
-        <p class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">📈 14-Day Trend — Productivity · Speed · Accuracy</p>
+        <p class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">📈 Today — Productivity · Speed · Accuracy</p>
         <div class="h-56"><canvas id="bulletin-trend-chart-CHECK"></canvas></div>
       </div>
     </div>
@@ -1484,7 +1484,7 @@ function applyUserPermissions() {
   const bulletinRefreshBtn = document.getElementById('bulletin-refresh-btn');
   if (bulletinRefreshBtn) bulletinRefreshBtn.classList.toggle('hidden', !isAdminAccount());
   const bulletinDateInput = document.getElementById('bulletin-date');
-  if (bulletinDateInput) bulletinDateInput.disabled = !isAdminAccount();
+  if (bulletinDateInput) bulletinDateInput.disabled = true; // today only
 }
 
 // --- TAB NAVIGATION ---
@@ -2720,10 +2720,9 @@ async function refreshBulletinBoard(opts) {
   if (!currentUser) return;
   bulletinTrendCache = { key: null, promise: null };
   const dateInput = document.getElementById('bulletin-date');
-  // Automatic refresh on a non-admin screen always follows the current operational day.
-  if (dateInput && isAuto && !isAdminAccount()) dateInput.value = defaultOperationalDateStr();
-  if (dateInput && !dateInput.value) dateInput.value = defaultOperationalDateStr();
-  const dateStr = dateInput ? dateInput.value : defaultOperationalDateStr();
+  // Performance Summary only ever loads TODAY's operational day (05:00-04:59) — never previous dates.
+  const dateStr = defaultOperationalDateStr();
+  if (dateInput) dateInput.value = dateStr;
   const { startOfOpDay, endOfOpDay } = operationalDayWindowForDate(dateStr);
 
   const { data, error } = await supabaseClient.from('activity_logs').select(BULLETIN_LOG_COLUMNS)
@@ -2990,31 +2989,9 @@ async function renderBulletinTrendChart(groupKey) {
   const canvas = document.getElementById(`bulletin-trend-chart-${suffix}`);
   if (!canvas || typeof Chart === 'undefined') return;
 
-  const endDateStr = document.getElementById('bulletin-date')?.value || defaultOperationalDateStr();
-  const [y, m, d] = endDateStr.split('-').map(Number);
-  const days = [];
-  for (let i = 13; i >= 0; i--) { const dt = new Date(y, m - 1, d - i); days.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`); }
-  const rangeStart = operationalDayWindowForDate(days[0]).startOfOpDay;
-  const rangeEnd = operationalDayWindowForDate(days[days.length - 1]).endOfOpDay;
-
-  const trendKey = days[0] + '|' + days[days.length - 1];
-  let rawTrend;
-  if (bulletinTrendCache.key === trendKey && bulletinTrendCache.promise) {
-    rawTrend = await bulletinTrendCache.promise;
-  } else if (!bulletinTrendFetchAllowed) {
-    return; // rotation / redraw never fetches — only the admin's manual refresh does
-  } else {
-    const pending = supabaseClient.from('activity_logs').select('personnel_name,role,status,start_time,end_time,rendered_minutes,target_hours,total_qty,discrepancy_qty,so_number')
-      .gte('start_time', rangeStart.toISOString()).lte('start_time', rangeEnd.toISOString())
-      .then(({ data, error }) => {
-        if (error) { console.error(error); bulletinTrendCache = { key: null, promise: null }; return null; }
-        return data || [];
-      });
-    bulletinTrendCache = { key: trendKey, promise: pending };
-    rawTrend = await pending;
-  }
-  if (!rawTrend) return;
-  const logs = rawTrend.filter(l => !excludedPersonnelNames.has((l.personnel_name || '').trim()));
+  // Today only: reuse the already-loaded day (no extra Supabase pull of previous dates).
+  const days = [defaultOperationalDateStr()];
+  const logs = bulletinRawData;
 
   const byDay = {};
   days.forEach(ds => byDay[ds] = []);
