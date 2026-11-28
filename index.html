@@ -676,7 +676,7 @@
         <label class="text-[11px] text-slate-400 font-semibold">Activity Day</label>
         <input type="date" id="bulletin-date" onchange="refreshBulletinBoard()" class="bg-slate-900 border border-slate-800 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-emerald-500 disabled:opacity-50">
         <button id="bulletin-refresh-btn" onclick="refreshBulletinBoard()" class="hidden text-[10px] font-bold px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white border border-emerald-600 whitespace-nowrap">↻ Refresh Data</button>
-        <span id="bulletin-last-refreshed" class="text-[10px] text-slate-500 font-mono">Not loaded — admin refreshes manually</span>
+        <span id="bulletin-last-refreshed" class="text-[10px] text-slate-500 font-mono">Loads automatically · refreshes every 4h</span>
 
         <button onclick="exportSectionToPDF('view-bulletin')" class="text-[10px] font-bold px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 whitespace-nowrap">🖶 Export PDF Summary</button>
       </div>
@@ -1512,6 +1512,7 @@ function activateView(name) {
   if (name === 'workbench') refreshSidePanel();
   if (name === 'admin') { refreshConfiguredBreaks(); refreshPersonnelAdminList(); refreshStagingAreaAdminList(); }
   if (name === 'usermgmt') loadUsers();
+  if (name === 'bulletin') maybeAutoRefreshBulletin();
   syncRealtime(); // EGRESS: sockets only while the Workbench is on screen
 }
 
@@ -2713,10 +2714,14 @@ async function refreshPersonnelRosterNames() {
   bulletinRosterNames = Object.entries(byName).map(([name, roles]) => ({ name, roles: [...roles] }));
 }
 
-async function refreshBulletinBoard() {
-  if (!isAdminAccount()) return;
+async function refreshBulletinBoard(opts) {
+  const isAuto = !!(opts && opts.auto === true);
+  if (!isAuto && !isAdminAccount()) return;
+  if (!currentUser) return;
   bulletinTrendCache = { key: null, promise: null };
   const dateInput = document.getElementById('bulletin-date');
+  // Automatic refresh on a non-admin screen always follows the current operational day.
+  if (dateInput && isAuto && !isAdminAccount()) dateInput.value = defaultOperationalDateStr();
   if (dateInput && !dateInput.value) dateInput.value = defaultOperationalDateStr();
   const dateStr = dateInput ? dateInput.value : defaultOperationalDateStr();
   const { startOfOpDay, endOfOpDay } = operationalDayWindowForDate(dateStr);
@@ -2732,8 +2737,23 @@ async function refreshBulletinBoard() {
   bulletinTrendFetchAllowed = true;
   try { renderBulletinBoard(); } finally { bulletinTrendFetchAllowed = false; }
   const stamp = document.getElementById('bulletin-last-refreshed');
-  if (stamp) stamp.innerText = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (stamp) stamp.innerText = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' · auto every 4h';
+  bulletinLastRefreshedAt = Date.now();
 }
+
+// --- AUTO REFRESH: Performance Summary reloads itself every 4 hours ---
+const BULLETIN_AUTO_REFRESH_MS = 4 * 60 * 60 * 1000;
+let bulletinLastRefreshedAt = 0;
+let bulletinAutoRefreshBusy = false;
+async function maybeAutoRefreshBulletin() {
+  if (!currentUser || bulletinAutoRefreshBusy) return;
+  if (getCurrentViewName() !== 'bulletin' || document.visibilityState !== 'visible') return;
+  if (bulletinLastRefreshedAt && (Date.now() - bulletinLastRefreshedAt) < BULLETIN_AUTO_REFRESH_MS) return;
+  bulletinAutoRefreshBusy = true;
+  try { await refreshBulletinBoard({ auto: true }); } finally { bulletinAutoRefreshBusy = false; }
+}
+setInterval(maybeAutoRefreshBulletin, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') maybeAutoRefreshBulletin(); });
 
 const ROLE_GROUPS = {
   PICK_GROUP: { label: 'Picking Operations', roles: ['Picker', 'Puller'] },
