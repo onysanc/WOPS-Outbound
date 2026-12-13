@@ -84,6 +84,13 @@
   [id="btn-Puller"].active{background:#db2777;border-color:#f9a8d4;color:#fff;box-shadow:0 4px 14px -4px rgba(219,39,119,.5)}
   [id="btn-Outbound Checker"].active{background:#2563eb;border-color:#60a5fa;color:#fff;box-shadow:0 4px 14px -4px rgba(37,99,235,.5)}
   .staging-choice-btn.active{background:var(--accent);color:#04231d;border-color:var(--accent)}
+  /* All Active Lines: activity filter chips */
+  .sp-filter-btn{transition:background .15s ease, border-color .15s ease, color .15s ease}
+  .sp-filter-btn[data-sp-filter="ALL"].active{background:var(--accent);border-color:var(--accent);color:#04231d}
+  .sp-filter-btn[data-sp-filter="Picker"].active{background:#16a34a;border-color:#22c55e;color:#fff}
+  .sp-filter-btn[data-sp-filter="Staging Checker"].active{background:#0ea5e9;border-color:#7dd3fc;color:#04202e}
+  .sp-filter-btn[data-sp-filter="Puller"].active{background:#db2777;border-color:#f9a8d4;color:#fff}
+  .sp-filter-btn[data-sp-filter="Outbound Checker"].active{background:#2563eb;border-color:#60a5fa;color:#fff}
   .outbound-choice-btn.active{background:#0d9488;color:#fff;border-color:#14b8a6}
 
   /* Tables: sticky, letter-spaced headers with subtle zebra + hover for scanability */
@@ -1048,6 +1055,13 @@ SA03" class="w-full bg-slate-900 border border-slate-800 text-[11px] font-mono r
   </div>
   <div id="side-panel-body" class="space-y-3">
     <input type="text" id="side-panel-search" oninput="debouncedSidePanelSearch()" placeholder="Search dispatch or personnel name..." class="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] focus:outline-none focus:border-emerald-500">
+    <div id="side-panel-filters" class="flex flex-wrap gap-1">
+      <button type="button" data-sp-filter="ALL" onclick="setSidePanelFilter('ALL')" class="sp-filter-btn active px-2 py-1 text-[10px] font-bold rounded-md border border-slate-800 bg-slate-900 hover:bg-slate-800 whitespace-nowrap">ALL <span class="sp-count font-mono opacity-80"></span></button>
+      <button type="button" data-sp-filter="Picker" onclick="setSidePanelFilter('Picker')" class="sp-filter-btn px-2 py-1 text-[10px] font-bold rounded-md border border-slate-800 bg-slate-900 hover:bg-slate-800 whitespace-nowrap">PICKING <span class="sp-count font-mono opacity-80"></span></button>
+      <button type="button" data-sp-filter="Staging Checker" onclick="setSidePanelFilter('Staging Checker')" class="sp-filter-btn px-2 py-1 text-[10px] font-bold rounded-md border border-slate-800 bg-slate-900 hover:bg-slate-800 whitespace-nowrap">STG <span class="sp-count font-mono opacity-80"></span></button>
+      <button type="button" data-sp-filter="Puller" onclick="setSidePanelFilter('Puller')" class="sp-filter-btn px-2 py-1 text-[10px] font-bold rounded-md border border-slate-800 bg-slate-900 hover:bg-slate-800 whitespace-nowrap">PULL <span class="sp-count font-mono opacity-80"></span></button>
+      <button type="button" data-sp-filter="Outbound Checker" onclick="setSidePanelFilter('Outbound Checker')" class="sp-filter-btn px-2 py-1 text-[10px] font-bold rounded-md border border-slate-800 bg-slate-900 hover:bg-slate-800 whitespace-nowrap">CHECK <span class="sp-count font-mono opacity-80"></span></button>
+    </div>
     <div id="side-panel-list" class="grid grid-cols-2 gap-2">
       <p class="text-[11px] text-slate-600 italic">Loading...</p>
     </div>
@@ -2455,6 +2469,35 @@ let sidePanelRawData = [];
 let sidePanelShipMap = {};
 let sidePanelStagingAreaMap = {};
 
+// --- ALL ACTIVE LINES: activity filter (multi-select; ALL = no filter). Persisted. ---
+const SIDE_PANEL_FILTER_ROLES = ['Picker', 'Staging Checker', 'Puller', 'Outbound Checker'];
+let sidePanelRoleFilter = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem('wh_side_panel_filter') || '[]');
+  sidePanelRoleFilter = new Set((saved || []).filter(r => SIDE_PANEL_FILTER_ROLES.includes(r)));
+} catch (e) {}
+
+function setSidePanelFilter(role) {
+  if (role === 'ALL') sidePanelRoleFilter.clear();
+  else if (sidePanelRoleFilter.has(role)) sidePanelRoleFilter.delete(role);
+  else sidePanelRoleFilter.add(role);
+  if (sidePanelRoleFilter.size === SIDE_PANEL_FILTER_ROLES.length) sidePanelRoleFilter.clear();
+  try { localStorage.setItem('wh_side_panel_filter', JSON.stringify([...sidePanelRoleFilter])); } catch (e) {}
+  renderSidePanelList();
+}
+
+function updateSidePanelFilterUI(searchedData) {
+  const counts = { ALL: searchedData.length };
+  SIDE_PANEL_FILTER_ROLES.forEach(r => { counts[r] = 0; });
+  searchedData.forEach(l => { if (counts[l.role] !== undefined) counts[l.role]++; });
+  document.querySelectorAll('#side-panel-filters .sp-filter-btn').forEach(b => {
+    const key = b.dataset.spFilter;
+    b.classList.toggle('active', key === 'ALL' ? sidePanelRoleFilter.size === 0 : sidePanelRoleFilter.has(key));
+    const c = b.querySelector('.sp-count');
+    if (c) c.textContent = counts[key] ?? 0;
+  });
+}
+
 async function refreshSidePanel() {
   const { data, error } = await supabaseClient.from('activity_logs').select(SIDE_PANEL_LOG_COLUMNS)
     .in('status', ['Ongoing', 'Paused'])
@@ -2504,8 +2547,12 @@ function renderSidePanelList() {
     );
   }
 
+  updateSidePanelFilterUI(data);
+  const roleFilterOn = sidePanelRoleFilter.size > 0;
+  if (roleFilterOn) data = data.filter(l => sidePanelRoleFilter.has(l.role));
+
   if (!data.length) {
-    container.innerHTML = `<p class="text-[11px] text-slate-600 italic">${searchText ? 'No active lines match your search.' : 'No active or paused lines system-wide.'}</p>`;
+    container.innerHTML = `<p class="text-[11px] text-slate-600 italic">${(searchText || roleFilterOn) ? 'No active lines match your search / filter.' : 'No active or paused lines system-wide.'}</p>`;
     return;
   }
 
