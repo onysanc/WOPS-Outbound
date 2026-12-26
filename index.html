@@ -1207,7 +1207,7 @@ const apiStats = { sent: 0, reused: 0 }; // type apiStats in the console to chec
 function bustReads() { recentReads.clear(); }
 const sideShipCache = new Map();  // so_number -> { row, at }
 const sideStageCache = new Map(); // so_number -> { areas, at }
-function leanFetch(input, init = {}) {
+function reuseFetch(input, init = {}) {
   const url = typeof input === 'string' ? input : (input.url || String(input));
   const method = (init.method || 'GET').toUpperCase();
   if (!url.includes('/rest/v1/')) return fetch(input, init);
@@ -1230,6 +1230,39 @@ function leanFetch(input, init = {}) {
   if (recentReads.size > 100) recentReads.clear();
   recentReads.set(key, entry);
   return entry.promise.then(r => r.clone());
+}
+const IN_CHUNK = 150;
+async function leanFetch(input, init = {}) {
+  const url = typeof input === 'string' ? input : (input.url || String(input));
+  if (!url.includes('/rest/v1/')) return fetch(input, init);
+  const u = new URL(url);
+  for (const [name, value] of u.searchParams) {
+    if (!value.startsWith('in.(')) continue;
+    const items = value.slice(4, -1).match(/"(?:[^"\\]|\\.)*"|[^,]+/g) || [];
+    if (items.length <= IN_CHUNK) continue;
+    let rows = [], last = null;
+    for (let i = 0; i < items.length; i += IN_CHUNK) {
+      u.searchParams.set(name, `in.(${items.slice(i, i + IN_CHUNK).join(',')})`);
+      last = await leanFetch(u.toString(), init);
+      if (!last.ok) return last;
+      if ((init.method || 'GET').toUpperCase() === 'GET') rows = rows.concat(await last.json());
+    }
+    if ((init.method || 'GET').toUpperCase() !== 'GET') return last;
+    return new Response(JSON.stringify(rows), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  return reuseFetch(input, init);
+}
+
+// Reads every row, 1,000 per page (Supabase's default per-request maximum).
+async function selectAll(buildQuery) {
+  const PAGE = 1000;
+  let all = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await buildQuery().range(from, from + PAGE - 1);
+    if (error) return { data: null, error };
+    all = all.concat(data || []);
+    if (!data || data.length < PAGE) return { data: all, error: null };
+  }
 }
 const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { global: { fetch: leanFetch } });
 
@@ -1764,8 +1797,8 @@ async function fetchShipmentManifest() {
     currentManifestData = [];
     return renderManifestTable();
   }
-  const { data, error } = await supabaseClient.from('shipments').select(MANIFEST_SHIP_COLUMNS)
-    .eq('shipment_no', shipmentNo).limit(50);
+  const { data, error } = await selectAll(() => supabaseClient.from('shipments').select(MANIFEST_SHIP_COLUMNS)
+    .eq('shipment_no', shipmentNo).order('so_number'));
   if (error) return console.error(error);
 
   const soNumbers = data.map(r => r.so_number).filter(Boolean);
@@ -1827,7 +1860,9 @@ function renderManifestTable() {
     return;
   }
 
-  rows.forEach((row, i) => {
+  const html = [];
+  rows.forEach(row => {
+    const i = currentManifestData.indexOf(row); // stays correct when the list is filtered
     const log = row._log;
     const status = rowStatusLabel(row, log, currentRole);
     const isPickedSource = currentRole === 'Picker' && (!!row.pgi_date || row.status === 'PICKED');
@@ -1864,7 +1899,7 @@ function renderManifestTable() {
       actionHtml = `<span class="text-[10px] text-emerald-500">✓ Done</span>`;
     }
 
-    tbody.innerHTML += `
+    html.push(`
       <tr class="hover:bg-slate-900/60 transition ${isDisabled ? 'opacity-50 bg-slate-950' : ''}">
         <td class="p-3 text-center">
           <input type="checkbox" data-index="${i}" onchange="recalcSummary()" ${(status !== 'PENDING' || notReadyForStage) ? 'disabled' : ''} class="w-4 h-4 text-emerald-600 bg-slate-900 border-slate-700 rounded focus:ring-emerald-500">
@@ -1880,8 +1915,9 @@ function renderManifestTable() {
         <td class="p-3 text-center"><span class="px-2 py-0.5 rounded text-[10px] font-mono ${statusColor}">${status}</span></td>
         <td class="p-3 text-right font-mono text-amber-400 font-semibold">${fmtNum(rowQtySum(row))}</td>
         <td class="p-3 text-center whitespace-nowrap">${actionHtml}</td>
-      </tr>`;
+      </tr>`);
   });
+  tbody.innerHTML = html.join('');
 
   recalcSummary();
 }
@@ -2547,9 +2583,9 @@ async function hydrateSidePanel() {
 
 async function refreshSidePanel(retry = 0) {
   const version = sidePanelVersion;
-  const { data, error } = await supabaseClient.from('activity_logs').select(SIDE_PANEL_LOG_COLUMNS)
+  const { data, error } = await selectAll(() => supabaseClient.from('activity_logs').select(SIDE_PANEL_LOG_COLUMNS)
     .in('status', ['Ongoing', 'Paused'])
-    .order('start_time', { ascending: false });
+    .order('start_time', { ascending: false }).order('id'));
   if (error) return console.error(error);
   // A live change landed while loading: this result may be older, load once more.
   if (version !== sidePanelVersion && retry !== 1) return refreshSidePanel(1);
@@ -2823,9 +2859,9 @@ async function refreshBulletinBoard(opts) {
   if (dateInput) dateInput.value = dateStr;
   const { startOfOpDay, endOfOpDay } = operationalDayWindowForDate(dateStr);
 
-  const { data, error } = await supabaseClient.from('activity_logs').select(BULLETIN_LOG_COLUMNS)
+  const { data, error } = await selectAll(() => supabaseClient.from('activity_logs').select(BULLETIN_LOG_COLUMNS)
     .gte('start_time', startOfOpDay.toISOString()).lte('start_time', endOfOpDay.toISOString())
-    .order('personnel_name').order('start_time');
+    .order('personnel_name').order('start_time').order('id'));
   if (error) return console.error(error);
   bulletinRawData = (data || []).filter(l => !excludedPersonnelNames.has((l.personnel_name || '').trim()));
 
