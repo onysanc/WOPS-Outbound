@@ -1049,7 +1049,7 @@ SA03" class="w-full bg-slate-900 border border-slate-800 text-[11px] font-mono r
   <div class="flex items-center justify-between">
     <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">All Active Lines</h3>
     <div class="flex items-center gap-1 shrink-0">
-      <button onclick="refreshSidePanel()" class="text-[10px] text-slate-500 hover:text-emerald-400">↻ refresh</button>
+      <button onclick="bustReads(); sideShipCache.clear(); sideStageCache.clear(); refreshSidePanel()" class="text-[10px] text-slate-500 hover:text-emerald-400">↻ refresh</button>
       <button id="side-panel-collapse-btn" onclick="toggleSidePanelCollapse()" title="Minimize / expand this panel" class="text-[10px] text-slate-500 hover:text-emerald-400 font-semibold w-5 h-5 flex items-center justify-center rounded border border-slate-800 hover:border-emerald-500">▾</button>
     </div>
   </div>
@@ -1222,7 +1222,41 @@ SA03" class="w-full bg-slate-900 border border-slate-800 text-[11px] font-mono r
 // --- SUPABASE CLIENT CONFIGURATION ---
 const SUPABASE_URL = "https://chcyjexxxrtkjyhamymq.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_jUpJ_hSQUW1p0viaZr1Uow_usG9DxH_";
-const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// --- LOG INGESTION: every HTTP request = 1 gateway log line. -----------------
+// Identical reads that are in flight, or were just made, share one request.
+// Any write (or realtime change) clears this immediately.
+const READ_REUSE_MS = 3000;
+const recentReads = new Map(); // url+headers -> { at, promise }
+const apiStats = { sent: 0, reused: 0 }; // type apiStats in the console to check
+function bustReads() { recentReads.clear(); }
+const sideShipCache = new Map();  // so_number -> { row, at }
+const sideStageCache = new Map(); // so_number -> { areas, at }
+function leanFetch(input, init = {}) {
+  const url = typeof input === 'string' ? input : (input.url || String(input));
+  const method = (init.method || 'GET').toUpperCase();
+  if (!url.includes('/rest/v1/')) return fetch(input, init);
+  if (method !== 'GET') {
+    bustReads();
+    const body = typeof init.body === 'string' ? init.body : '';
+    if (url.includes('/rest/v1/shipments') && (method === 'DELETE' || /"(obd_number|sold_to_party_name|truck_type)"/.test(body))) sideShipCache.clear();
+    if (url.includes('/rest/v1/activity_logs') && body.includes('"staging_areas"')) sideStageCache.clear();
+    apiStats.sent++;
+    return fetch(input, init).finally(bustReads);
+  }
+  const h = new Headers(init.headers || {});
+  const key = [url, h.get('accept'), h.get('accept-profile'), h.get('range'), h.get('prefer'), h.get('authorization')].join('|');
+  const hit = recentReads.get(key);
+  if (hit && Date.now() - hit.at < READ_REUSE_MS) { apiStats.reused++; return hit.promise.then(r => r.clone()); }
+  apiStats.sent++;
+  const entry = { at: Date.now(), promise: null };
+  const drop = () => { if (recentReads.get(key) === entry) recentReads.delete(key); };
+  entry.promise = fetch(input, init).then(r => { if (!r.ok) drop(); return r; }, e => { drop(); throw e; });
+  if (recentReads.size > 100) recentReads.clear();
+  recentReads.set(key, entry);
+  return entry.promise.then(r => r.clone());
+}
+const supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { global: { fetch: leanFetch } });
 
 // --- EGRESS: SMALL-TABLE READ CACHE ---------------------------------------
 const SMALL_TABLE_TTL_MS = 15 * 60 * 1000;
@@ -1329,7 +1363,7 @@ const debouncedSidePanelSearch = gatedSearchHandler('side-panel-search', () => r
 
 let excludedPersonnelNames = new Set();
 async function refreshExcludedPersonnel() {
-  const { data, error } = await cachedSelect('personnel:flags', () => supabaseClient.from('personnel').select('name, excluded'));
+  const { data, error } = await cachedSelect('personnel:roster', () => supabaseClient.from('personnel').select('name, role, excluded'));
   if (error) { console.error(error); return; }
   excludedPersonnelNames = new Set((data || []).filter(p => p.excluded).map(p => (p.name || '').trim()));
 }
@@ -1665,9 +1699,9 @@ async function setRole(roleName) {
 }
 
 async function populatePersonnelDatalist(role) {
-  const { data, error } = await cachedSelect('personnel:role:' + role, () => supabaseClient.from('personnel').select('name').eq('role', role));
+  const { data, error } = await cachedSelect('personnel:roster', () => supabaseClient.from('personnel').select('name, role, excluded'));
   if (error) return console.error(error);
-  allPersonnel = data || [];
+  allPersonnel = (data || []).filter(p => p.role === role);
   const dl = document.getElementById('personnel-datalist');
   dl.innerHTML = allPersonnel.map(p => `<option value="${p.name}">`).join('');
 }
@@ -1697,7 +1731,6 @@ function onOperatorChange() {
     warn.remove();
   }
   renderManifestTable();
-  refreshSidePanel();
 }
 
 function clearOperatorInput() {
@@ -1745,12 +1778,13 @@ function onShipmentInputChange() {
   shipmentDebounce = setTimeout(() => {
     const len = document.getElementById('target-shipment-no').value.trim().length;
     if (len === 0 || len >= WORKBENCH_SHIPMENT_MIN_CHARS) fetchShipmentManifest();
-  }, 300);
+  }, 600);
 }
 
 async function fetchShipmentManifest() {
   const shipmentNo = document.getElementById('target-shipment-no').value.trim();
   syncRealtime(); // shipments socket only while a shipment is loaded
+  manifestFetchedAt = Date.now();
   if (!shipmentNo) {
     currentManifestData = [];
     return renderManifestTable();
@@ -1760,24 +1794,18 @@ async function fetchShipmentManifest() {
   if (error) return console.error(error);
 
   const soNumbers = data.map(r => r.so_number).filter(Boolean);
-  let logs = [];
-  if (soNumbers.length) {
-    const { data: logData, error: logErr } = await supabaseClient
-      .from('activity_logs').select('so_number,status,personnel_name,start_time')
-      .in('so_number', soNumbers).eq('role', currentRole)
-      .order('start_time', { ascending: false });
-    if (!logErr) logs = logData || [];
-  }
-
   const prevRole = PREV_ROLE[currentRole];
+  let logs = [];
   let prevRoleLogMap = new Map(); // so_number -> most recently started prior-role log, any status
-  if (prevRole && soNumbers.length) {
-    const { data: prevLogs, error: prevErr } = await supabaseClient
-      .from('activity_logs').select('so_number,staging_areas,bay')
-      .in('so_number', soNumbers).eq('role', prevRole)
+  if (soNumbers.length) {
+    const role = currentRole;
+    const { data: logData, error: logErr } = await supabaseClient
+      .from('activity_logs').select('so_number,role,status,personnel_name,start_time,staging_areas,bay')
+      .in('so_number', soNumbers).in('role', prevRole ? [role, prevRole] : [role])
       .order('start_time', { ascending: false });
-    if (!prevErr) (prevLogs || []).forEach(l => {
-      if (!prevRoleLogMap.has(l.so_number)) prevRoleLogMap.set(l.so_number, l);
+    if (!logErr) (logData || []).forEach(l => {
+      if (l.role === role) logs.push(l);
+      else if (!prevRoleLogMap.has(l.so_number)) prevRoleLogMap.set(l.so_number, l);
     });
   }
 
@@ -1995,17 +2023,26 @@ async function resumeRow(i) {
   if (await personnelHasOngoing(log.personnel_name, log.role, memberIds)) {
     return showToast(`${log.personnel_name} already has another ongoing task. Pause or complete it first.`, "error");
   }
-  for (const m of members) {
-    if (m.status !== 'Paused') continue;
-    const pausedAt = new Date(m.end_time);
-    const pauseSeconds = Math.max(0, Math.floor((new Date() - pausedAt) / 1000));
-    const { error } = await supabaseClient.from('activity_logs')
-      .update({ status: 'Ongoing', end_time: null, accumulated_seconds: (m.accumulated_seconds || 0) + pauseSeconds })
-      .eq('id', m.id);
-    if (error) return showToast("Could not resume: " + error.message, "error");
-  }
+  const resumeErr = await resumeMembers(members);
+  if (resumeErr) return showToast("Could not resume: " + resumeErr.message, "error");
   await fetchShipmentManifest();
   await refreshLiveViews({ manifest: false });
+}
+
+async function resumeMembers(members) {
+  const byTotal = new Map(); // new accumulated_seconds -> ids
+  members.filter(m => m.status === 'Paused').forEach(m => {
+    const paused = Math.max(0, Math.floor((new Date() - new Date(m.end_time)) / 1000));
+    const total = (m.accumulated_seconds || 0) + paused;
+    if (!byTotal.has(total)) byTotal.set(total, []);
+    byTotal.get(total).push(m.id);
+  });
+  for (const [total, ids] of byTotal) {
+    const { error } = await supabaseClient.from('activity_logs')
+      .update({ status: 'Ongoing', end_time: null, accumulated_seconds: total }).in('id', ids);
+    if (error) return error;
+  }
+  return null;
 }
 
 async function unassignRow(i) {
@@ -2033,28 +2070,35 @@ async function completeRow(i) {
   return openSimpleCompleteModal(members, currentRole);
 }
 
-async function completeLogById(logId, log, extra = {}) {
+// Batched: lines sharing the same values are saved in ONE request.
+async function completeLogs(logs, extra = {}) {
   const now = new Date();
-  const start = new Date(log.start_time);
-  const elapsedTotalSeconds = Math.max(0, Math.floor((now - start) / 1000));
-  const pausedSeconds = log.accumulated_seconds || 0;
-  const activeSeconds = Math.max(0, elapsedTotalSeconds - pausedSeconds);
+  const groups = new Map(); // "role|rendered_minutes" -> logs
+  logs.forEach(log => {
+    const start = new Date(log.start_time);
+    const elapsed = Math.max(0, Math.floor((now - start) / 1000));
+    const active = Math.max(0, elapsed - (log.accumulated_seconds || 0));
+    const minutes = Math.max(0, Math.round(active / 60 - computeBreakOverlapMinutes(start, now)));
+    const key = `${log.role}|${minutes}`;
+    if (!groups.has(key)) groups.set(key, { role: log.role, minutes, logs: [] });
+    groups.get(key).logs.push(log);
+  });
 
-  const breakOverlapMinutes = computeBreakOverlapMinutes(start, now);
-  const renderedMinutes = Math.max(0, Math.round(activeSeconds / 60 - breakOverlapMinutes));
+  for (const g of groups.values()) {
+    const { error } = await supabaseClient.from('activity_logs').update({
+      status: 'Completed', end_time: now.toISOString(),
+      rendered_minutes: g.minutes,
+      ...extra
+    }).in('id', g.logs.map(l => l.id));
+    if (error) { showToast("Could not complete: " + error.message, "error"); continue; }
 
-  const { error } = await supabaseClient.from('activity_logs').update({
-    status: 'Completed', end_time: now.toISOString(),
-    rendered_minutes: renderedMinutes,
-    ...extra
-  }).eq('id', logId);
-  if (error) return showToast("Could not complete: " + error.message, "error");
-
-  if (log.so_number && ROLE_COMPLETE_LABEL[log.role]) {
-    const nextFlag = ROLE_COMPLETE_LABEL[log.role];
-    const { error: shipErr } = await supabaseClient.from('shipments')
-      .update({ status: nextFlag }).eq('so_number', log.so_number);
-    if (shipErr) console.error(`Could not flag shipment as ${nextFlag}:`, shipErr.message);
+    const nextFlag = ROLE_COMPLETE_LABEL[g.role];
+    const soNumbers = [...new Set(g.logs.map(l => l.so_number).filter(Boolean))];
+    if (nextFlag && soNumbers.length) {
+      const { error: shipErr } = await supabaseClient.from('shipments')
+        .update({ status: nextFlag }).in('so_number', soNumbers);
+      if (shipErr) console.error(`Could not flag shipment as ${nextFlag}:`, shipErr.message);
+    }
   }
 }
 
@@ -2254,9 +2298,7 @@ async function confirmStagingComplete() {
   const canProceed = await maybeAutoCompletePriorRole(members, 'Picker', 'Picking');
   if (!canProceed) return;
 
-  for (const m of members) {
-    await completeLogById(m.id, m, extra);
-  }
+  await completeLogs(members, extra);
   closeStagingCompleteModal();
   showToast(choices.length ? `Staging check completed — ${choices.join(', ')} (${qty}) logged.` : "Staging check completed.", "success");
 
@@ -2333,9 +2375,7 @@ async function confirmOutboundComplete() {
     discrepancy_qty: choices.length ? qty : null,
     remarks: document.getElementById('outbound-remarks').value.trim() || null
   };
-  for (const m of members) {
-    await completeLogById(m.id, m, extra);
-  }
+  await completeLogs(members, extra);
   closeOutboundCompleteModal();
   showToast(choices.length ? `Outbound check completed — ${choices.join(', ')} (${qty}) logged.` : "Outbound check completed.", "success");
 
@@ -2359,9 +2399,7 @@ async function maybeAutoCompletePriorRole(completingMembers, priorRole, priorAct
   const shouldEndPrior = await showConfirm(message);
   if (!shouldEndPrior) return false;
 
-  for (const pLog of priorLogs) {
-    await completeLogById(pLog.id, pLog, { remarks: `Completed by ${completerName}` });
-  }
+  await completeLogs(priorLogs, { remarks: `Completed by ${completerName}` });
   showToast(`${priorActionLabel} also marked complete — credited to ${completerName}.`, "success");
   return true;
 }
@@ -2409,9 +2447,7 @@ async function confirmSimpleComplete() {
     if (!canProceed) return;
   }
 
-  for (const m of members) {
-    await completeLogById(m.id, m, extra);
-  }
+  await completeLogs(members, extra);
 
   if (isPuller) {
     const soNumbers = [...new Set(members.map(m => m.so_number).filter(Boolean))];
@@ -2498,38 +2534,72 @@ function updateSidePanelFilterUI(searchedData) {
   });
 }
 
-async function refreshSidePanel() {
+const SIDE_CACHE_MS = 15 * 60 * 1000;
+let sidePanelVersion = 0; // bumps when a realtime change is applied
+
+// Only asks for SO numbers not already known.
+async function hydrateSidePanel() {
+  const soNumbers = [...new Set(sidePanelRawData.map(l => l.so_number).filter(Boolean))];
+  const missing = cache => soNumbers.filter(so => !cache.has(so) || Date.now() - cache.get(so).at > SIDE_CACHE_MS);
+
+  const needShip = missing(sideShipCache);
+  if (needShip.length) {
+    const { data, error } = await supabaseClient.from('shipments').select('so_number,obd_number,sold_to_party_name,truck_type').in('so_number', needShip);
+    if (!error) {
+      needShip.forEach(so => sideShipCache.set(so, { row: null, at: Date.now() }));
+      (data || []).forEach(r => sideShipCache.set(r.so_number, { row: r, at: Date.now() }));
+    }
+  }
+  const needStage = missing(sideStageCache);
+  if (needStage.length) {
+    const { data, error } = await supabaseClient.from('activity_logs').select('so_number,staging_areas')
+      .in('so_number', needStage).eq('role', 'Staging Checker').eq('status', 'Completed');
+    if (!error) {
+      needStage.forEach(so => sideStageCache.set(so, { areas: null, at: Date.now() }));
+      (data || []).forEach(l => { if (l.staging_areas && l.staging_areas.length) sideStageCache.set(l.so_number, { areas: l.staging_areas, at: Date.now() }); });
+    }
+  }
+
+  const shipMap = {}, stagingAreaMap = {};
+  soNumbers.forEach(so => {
+    const ship = sideShipCache.get(so), stage = sideStageCache.get(so);
+    if (ship && ship.row) shipMap[so] = ship.row;
+    if (stage && stage.areas) stagingAreaMap[so] = stage.areas;
+  });
+  sidePanelShipMap = shipMap;
+  sidePanelStagingAreaMap = stagingAreaMap;
+}
+
+async function refreshSidePanel(retry = 0) {
+  const version = sidePanelVersion;
   const { data, error } = await supabaseClient.from('activity_logs').select(SIDE_PANEL_LOG_COLUMNS)
     .in('status', ['Ongoing', 'Paused'])
     .order('start_time', { ascending: false });
   if (error) return console.error(error);
-
+  // A live change landed while loading: this result may be older, load once more.
+  if (version !== sidePanelVersion && retry !== 1) return refreshSidePanel(1);
   sidePanelRawData = data || [];
-
-  if (!sidePanelRawData.length) {
-    sidePanelShipMap = {};
-    sidePanelStagingAreaMap = {};
-    renderSidePanelList();
-    return;
-  }
-
-  const soNumbers = [...new Set(sidePanelRawData.map(l => l.so_number).filter(Boolean))];
-  let shipMap = {};
-  if (soNumbers.length) {
-    const { data: shipRows } = await supabaseClient.from('shipments').select('so_number,obd_number,sold_to_party_name,truck_type').in('so_number', soNumbers);
-    (shipRows || []).forEach(s => { shipMap[s.so_number] = s; });
-  }
-  sidePanelShipMap = shipMap;
-
-  let stagingAreaMap = {};
-  if (soNumbers.length) {
-    const { data: sLogs } = await supabaseClient.from('activity_logs').select('so_number,staging_areas')
-      .in('so_number', soNumbers).eq('role', 'Staging Checker').eq('status', 'Completed');
-    (sLogs || []).forEach(l => { if (!stagingAreaMap[l.so_number] && l.staging_areas && l.staging_areas.length) stagingAreaMap[l.so_number] = l.staging_areas; });
-  }
-  sidePanelStagingAreaMap = stagingAreaMap;
-
+  await hydrateSidePanel();
   renderSidePanelList();
+}
+
+// Apply a realtime activity_logs change in memory: no list re-download.
+const renderPatchedSidePanel = debounceSearch(async () => { await hydrateSidePanel(); renderSidePanelList(); }, 500);
+function patchSidePanel(payload) {
+  const row = payload.new || {};
+  const id = payload.eventType === 'DELETE' ? (payload.old || {}).id : row.id;
+  if (id === undefined) return;
+  sidePanelVersion++;
+  sidePanelRawData = sidePanelRawData.filter(l => l.id !== id);
+  if (payload.eventType !== 'DELETE') {
+    if (row.status === 'Ongoing' || row.status === 'Paused') {
+      sidePanelRawData.push(row);
+      sidePanelRawData.sort((a, b) => new Date(b.start_time) - new Date(a.start_time));
+    } else if (row.status === 'Completed' && row.role === 'Staging Checker' && row.staging_areas && row.staging_areas.length) {
+      sideStageCache.set(row.so_number, { areas: row.staging_areas, at: Date.now() });
+    }
+  }
+  renderPatchedSidePanel();
 }
 
 function renderSidePanelList() {
@@ -2663,29 +2733,35 @@ function toggleBatchDetail(panelId) {
   if (el) el.classList.toggle('hidden');
 }
 
+async function sidePanelLog(id) {
+  const hit = sidePanelRawData.find(l => String(l.id) === String(id));
+  if (hit) return hit;
+  const { data } = await supabaseClient.from('activity_logs').select('personnel_name,role,start_time').eq('id', id).single();
+  return data;
+}
 async function sidePanelPause(id) {
-  const { data: log } = await supabaseClient.from('activity_logs').select('personnel_name,role,start_time').eq('id', id).single();
+  const log = await sidePanelLog(id);
+  if (!log) return refreshSidePanel();
   const members = await getGroupMembers(log);
   const pauseTime = new Date().toISOString();
   await supabaseClient.from('activity_logs').update({ status: 'Paused', end_time: pauseTime }).in('id', members.map(m => m.id));
   await refreshLiveViews({ manifest: true });
 }
 async function sidePanelResume(id) {
-  const { data: log } = await supabaseClient.from('activity_logs').select('personnel_name,role,start_time').eq('id', id).single();
+  const log = await sidePanelLog(id);
+  if (!log) return refreshSidePanel();
   const members = await getGroupMembers(log);
   const memberIds = members.map(m => m.id);
   if (await personnelHasOngoing(log.personnel_name, log.role, memberIds)) {
     return showToast(`${log.personnel_name} already has another ongoing task. Pause or complete it first.`, "error");
   }
-  for (const m of members) {
-    if (m.status !== 'Paused') continue;
-    const pauseSeconds = Math.max(0, Math.floor((new Date() - new Date(m.end_time)) / 1000));
-    await supabaseClient.from('activity_logs').update({ status: 'Ongoing', end_time: null, accumulated_seconds: (m.accumulated_seconds || 0) + pauseSeconds }).eq('id', m.id);
-  }
+  const resumeErr = await resumeMembers(members);
+  if (resumeErr) return showToast("Could not resume: " + resumeErr.message, "error");
   await refreshLiveViews({ manifest: true });
 }
 async function sidePanelComplete(id) {
-  const { data: log } = await supabaseClient.from('activity_logs').select('personnel_name,role,start_time').eq('id', id).single();
+  const log = await sidePanelLog(id);
+  if (!log) return refreshSidePanel();
   const members = await getGroupMembers(log);
   if (log.role === 'Staging Checker') {
     return openStagingCompleteModal(members);
@@ -2696,7 +2772,8 @@ async function sidePanelComplete(id) {
   return openSimpleCompleteModal(members, log.role);
 }
 async function sidePanelUnassign(id) {
-  const { data: log } = await supabaseClient.from('activity_logs').select('personnel_name,role,start_time').eq('id', id).single();
+  const log = await sidePanelLog(id);
+  if (!log) return refreshSidePanel();
   const members = await getGroupMembers(log);
   const msg = members.length > 1
     ? `Unassign this task? This deletes all ${members.length} grouped lines started together.`
@@ -3137,20 +3214,41 @@ async function refreshLiveViews({ manifest = false } = {}) {
   }
 }
 
-const guardedActivityLogsRefresh = makeEgressGuardedRefresh(() => {
-  const view = getCurrentViewName();
-  if (view === 'workbench') {
-    refreshSidePanel();
-    if (document.getElementById('target-shipment-no').value.trim()) fetchShipmentManifest();
-  }
-}, { debounceMs: 1500, minGapMs: 15000 });
-const guardedShipmentsRefresh = makeEgressGuardedRefresh(() => {
-  const view = getCurrentViewName();
-  if (view === 'workbench' && document.getElementById('target-shipment-no').value.trim()) fetchShipmentManifest();
+// Re-load the manifest only when a change touches it AND it wasn't re-loaded since.
+let manifestFetchedAt = 0;
+let manifestChangedAt = 0;
+const guardedManifestRefresh = makeEgressGuardedRefresh(() => {
+  if (manifestFetchedAt > manifestChangedAt) return;
+  if (getCurrentViewName() === 'workbench' && document.getElementById('target-shipment-no').value.trim()) fetchShipmentManifest();
 }, { debounceMs: 1500, minGapMs: 15000 });
 
+function noteManifestChange(payload) {
+  const shipmentNo = document.getElementById('target-shipment-no').value.trim();
+  if (!shipmentNo) return;
+  const row = payload.new || {};
+  const relevant = payload.eventType === 'DELETE'
+    || row.shipment_no === shipmentNo
+    || currentManifestData.some(r => r.so_number === row.so_number);
+  if (!relevant) return;
+  manifestChangedAt = Date.now();
+  guardedManifestRefresh();
+}
+function onActivityLogsChange(payload) {
+  bustReads();
+  patchSidePanel(payload);
+  noteManifestChange(payload);
+}
+function onShipmentsChange(payload) {
+  bustReads();
+  const row = payload.new || {};
+  if (row.so_number && sideShipCache.has(row.so_number)) sideShipCache.set(row.so_number, { row, at: Date.now() });
+  noteManifestChange(payload);
+}
+
 // --- EGRESS: AUTOMATIC TRAFFIC ONLY WHILE THE SITE IS IN USE ---------------
-const IDLE_LIMIT_MS = 3 * 60 * 1000;       // no mouse/keyboard for 3 min = idle -> auto-update stops
+const IDLE_LIMIT_MS = 10 * 60 * 1000;      // 10 min idle = stop (short limits cause costly reconnect + reload cycles)
+const HIDDEN_GRACE_MS = 60 * 1000;         // quick alt-tabs keep the socket
+let hiddenTimer = null;
 let lastUserActivity = Date.now();
 let rtChans = {};            // table -> open channel (only what the current screen can use)
 let realtimePausedAt = 0;    // set when open sockets were closed for idle/hidden; 0 = nothing to catch up
@@ -3176,7 +3274,7 @@ function desiredRealtime() {
 function syncRealtime() {
   if (!currentUser) return;
   const want = desiredRealtime();
-  [['activity_logs', guardedActivityLogsRefresh], ['shipments', guardedShipmentsRefresh]].forEach(([table, handler]) => {
+  [['activity_logs', onActivityLogsChange], ['shipments', onShipmentsChange]].forEach(([table, handler]) => {
     if (want[table] && !rtChans[table]) {
       rtChans[table] = supabaseClient.channel(table + '-live')
         .on('postgres_changes', { event: '*', schema: 'public', table }, handler)
@@ -3208,6 +3306,7 @@ function resumeRealtime() {
   syncRealtime();
   if (egressNeedsCatchUp || wasPaused) {
     egressNeedsCatchUp = false;
+    bustReads(); sideShipCache.clear(); sideStageCache.clear(); // changes may have been missed
     if (getCurrentViewName() === 'workbench') {
       refreshSidePanel();
       if (document.getElementById('target-shipment-no').value.trim()) fetchShipmentManifest();
@@ -3222,10 +3321,13 @@ function markUserActive() {
 ['mousedown', 'mousemove', 'wheel', 'keydown', 'touchstart'].forEach(evt =>
   window.addEventListener(evt, markUserActive, { passive: true, capture: true }));
 document.addEventListener('visibilitychange', () => {
+  clearTimeout(hiddenTimer);
   if (document.visibilityState === 'visible') markUserActive();
-  else pauseRealtime();
+  else hiddenTimer = setTimeout(pauseRealtime, HIDDEN_GRACE_MS);
 });
-setInterval(() => { if (realtimeOpenCount() && !isTabInUse()) pauseRealtime(); }, 30 * 1000);
+setInterval(() => {
+  if (realtimeOpenCount() && Date.now() - lastUserActivity >= IDLE_LIMIT_MS) pauseRealtime();
+}, 30 * 1000);
 
 // --- EDIT SHIPMENT: mass-edit selection state — tracks which SO lines in
 let shipeditSelectedSoNumbers = new Set();
