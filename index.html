@@ -7,7 +7,6 @@
 <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -703,32 +702,20 @@
       </div>
     </div>
 
-    <!-- Side by side on desktop (lg+), stacked on smaller screens -->
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+    <!-- Full width boards: room for three cards per ranking row -->
+    <div class="grid grid-cols-1 gap-4 items-start">
 
     <!-- ============ PICKING OPERATIONS BOARD (Picker + Puller) ============ -->
     <div id="pick-leaderboard-card" class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
       <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
         <div>
           <h3 class="text-sm font-bold text-emerald-400 uppercase tracking-wider">🧺 Picking Operations Leaderboard <span class="text-slate-500 font-normal normal-case">(Picker + Puller)</span></h3>
-          <p id="bulletin-subtitle-PICK" class="text-[11px] text-slate-500">Ranked by Productivity %</p>
         </div>
 
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl p-2.5">
-        <span class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold px-1">Rank by</span>
-        <button type="button" data-group="PICK_GROUP" data-metric="productivity" onclick="setBulletinRankMetric('PICK_GROUP','productivity')" class="lb-filter-btn">⚡ Productivity</button>
-        <button type="button" data-group="PICK_GROUP" data-metric="speed" onclick="setBulletinRankMetric('PICK_GROUP','speed')" class="lb-filter-btn">🏃 Speed</button>
-        <button type="button" data-group="PICK_GROUP" data-metric="accuracy" onclick="setBulletinRankMetric('PICK_GROUP','accuracy')" class="lb-filter-btn">🎯 Accuracy</button>
-      </div>
+      <div id="bulletin-podium-PICK" class="space-y-3"></div>
 
-      <div id="bulletin-podium-PICK" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
-
-      <div class="border border-slate-800 rounded-lg bg-slate-950 p-3">
-        <p class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">📈 Today — Productivity · Speed · Accuracy</p>
-        <div class="h-56"><canvas id="bulletin-trend-chart-PICK"></canvas></div>
-      </div>
     </div>
 
     <!-- ============ CHECKING OPERATIONS BOARD (Staging Checker + Outbound Checker) ============ -->
@@ -736,29 +723,17 @@
       <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
         <div>
           <h3 class="text-sm font-bold text-sky-300 uppercase tracking-wider">🧾 Checking Operations Leaderboard <span class="text-slate-500 font-normal normal-case">(Staging Checker + Outbound Checker)</span></h3>
-          <p id="bulletin-subtitle-CHECK" class="text-[11px] text-slate-500">Ranked by Productivity %</p>
         </div>
 
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl p-2.5">
-        <span class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold px-1">Rank by</span>
-        <button type="button" data-group="CHECK_GROUP" data-metric="productivity" onclick="setBulletinRankMetric('CHECK_GROUP','productivity')" class="lb-filter-btn">⚡ Productivity</button>
-        <button type="button" data-group="CHECK_GROUP" data-metric="speed" onclick="setBulletinRankMetric('CHECK_GROUP','speed')" class="lb-filter-btn">🏃 Speed</button>
-        <button type="button" data-group="CHECK_GROUP" data-metric="accuracy" onclick="setBulletinRankMetric('CHECK_GROUP','accuracy')" class="lb-filter-btn">🎯 Accuracy</button>
-      </div>
+      <div id="bulletin-podium-CHECK" class="space-y-3"></div>
 
-      <div id="bulletin-podium-CHECK" class="grid grid-cols-1 sm:grid-cols-3 gap-3"></div>
-
-      <div class="border border-slate-800 rounded-lg bg-slate-950 p-3">
-        <p class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold mb-2">📈 Today — Productivity · Speed · Accuracy</p>
-        <div class="h-56"><canvas id="bulletin-trend-chart-CHECK"></canvas></div>
-      </div>
     </div>
 
     </div>
 
-    <p class="text-[10px] text-slate-600">Productivity = Active Minutes ÷ 390 (standard daily working minutes) × 100%. Speed % = Target Minutes ÷ Rendered Minutes × 100, capped at 150%. Accuracy is volume-weighted across a person's graded roles for the day (Picker graded downstream by Staging Checker discrepancies; Staging/Outbound Checker graded on their own logged discrepancies; Puller is untracked — shown as "—"). Every personnel on file always holds a rank on whichever board matches their role(s), even with zero logged activity for the selected Activity Day — ranking within a board is by a single selected metric only, with zero-activity personnel always placed last. A person holding roles in both pools (uncommon) appears on both boards, scored only on that board's roles.</p>
+    <p class="text-[10px] text-slate-600">Productivity = Active Minutes ÷ 390 (standard daily working minutes) × 100%. Speed % = Target Minutes ÷ Rendered Minutes × 100, capped at 150%. Accuracy is volume-weighted across a person's graded roles for the day (Picker graded downstream by Staging Checker discrepancies; Staging/Outbound Checker graded on their own logged discrepancies; Puller is untracked — shown as "—"). Every personnel on file always holds a rank on whichever board matches their role(s), even with zero logged activity for the selected Activity Day — each board always shows the Top 3 for Speed, Accuracy and Productivity (ties go to the higher volume). A person holding roles in both pools (uncommon) appears on both boards, scored only on that board's roles.</p>
   </section>
 
   <!-- ================= INGESTION VIEW ================= -->
@@ -2842,7 +2817,6 @@ async function refreshBulletinBoard(opts) {
   const isAuto = !!(opts && opts.auto === true);
   if (!isAuto && !isAdminAccount()) return;
   if (!currentUser) return;
-  bulletinTrendCache = { key: null, promise: null };
   const dateInput = document.getElementById('bulletin-date');
   // Performance Summary only ever loads TODAY's operational day (05:00-04:59) — never previous dates.
   const dateStr = defaultOperationalDateStr();
@@ -2857,8 +2831,7 @@ async function refreshBulletinBoard(opts) {
 
   await refreshPersonnelRosterNames();
 
-  bulletinTrendFetchAllowed = true;
-  try { renderBulletinBoard(); } finally { bulletinTrendFetchAllowed = false; }
+  renderBulletinBoard();
   const stamp = document.getElementById('bulletin-last-refreshed');
   if (stamp) stamp.innerText = 'Updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' · auto every 4h';
   bulletinLastRefreshedAt = Date.now();
@@ -2883,49 +2856,6 @@ const ROLE_GROUPS = {
   CHECK_GROUP: { label: 'Checking Operations', roles: ['Staging Checker', 'Outbound Checker'] }
 };
 const BULLETIN_GROUP_KEYS = ['PICK_GROUP', 'CHECK_GROUP'];
-
-let bulletinRankMetric = { PICK_GROUP: 'productivity', CHECK_GROUP: 'productivity' };
-const BULLETIN_METRIC_LABELS = {
-  productivity: 'Productivity %',
-  speed: 'Speed % (vs. Target, capped at 150%)',
-  accuracy: 'Accuracy %',
-  idle: 'Idle Time (least first)'
-};
-
-const BULLETIN_AUTO_METRICS = ['productivity', 'speed', 'accuracy'];
-const BULLETIN_AUTO_ROTATE_MS = 10000;
-let bulletinAutoTimers = { PICK_GROUP: null, CHECK_GROUP: null };
-
-function startBulletinAutoRotate(groupKey) {
-  if (bulletinAutoTimers[groupKey]) clearInterval(bulletinAutoTimers[groupKey]);
-  bulletinAutoTimers[groupKey] = setInterval(() => {
-    if (getCurrentViewName() !== 'bulletin' || document.visibilityState !== 'visible') return;
-    const cur = BULLETIN_AUTO_METRICS.indexOf(bulletinRankMetric[groupKey]);
-    const next = BULLETIN_AUTO_METRICS[(cur === -1 ? 0 : cur + 1) % BULLETIN_AUTO_METRICS.length];
-    bulletinRankMetric[groupKey] = next;
-    updateBulletinFilterButtons(groupKey);
-    renderBulletinGroupBoard(groupKey);
-  }, BULLETIN_AUTO_ROTATE_MS);
-}
-
-function startAllBulletinAutoRotate() {
-  BULLETIN_GROUP_KEYS.forEach(startBulletinAutoRotate);
-}
-
-function setBulletinRankMetric(groupKey, metric) {
-  bulletinRankMetric[groupKey] = metric;
-  updateBulletinFilterButtons(groupKey);
-  renderBulletinGroupBoard(groupKey);
-  startBulletinAutoRotate(groupKey);
-}
-
-function updateBulletinFilterButtons(groupKey) {
-  document.querySelectorAll(`.lb-filter-btn[data-group="${groupKey}"]`).forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.metric === bulletinRankMetric[groupKey]);
-  });
-  const subtitle = document.getElementById(`bulletin-subtitle-${groupKey === 'PICK_GROUP' ? 'PICK' : 'CHECK'}`);
-  if (subtitle) subtitle.textContent = `Ranked by ${BULLETIN_METRIC_LABELS[bulletinRankMetric[groupKey]]}`;
-}
 
 function computeBulletinEntries(groupKey) {
   const groupRoles = groupKey ? ROLE_GROUPS[groupKey].roles : null;
@@ -3016,173 +2946,56 @@ function averageSpeedPctForLogs(logs) {
   return pcts.reduce((s, p) => s + p, 0) / pcts.length;
 }
 
+const TOP3_METRICS = [
+  { key: 'speedPct', label: '🏃 Speed', digits: 0, unit: 'units', good: 100, ok: 80 },
+  { key: 'accuracyPct', label: '🎯 Accuracy', digits: 1, unit: 'units graded', good: 98, ok: 90 },
+  { key: 'productivityPct', label: '⚡ Productivity', digits: 1, unit: 'units', good: 100, ok: 70 }
+];
+
 function renderBulletinBoard() {
   BULLETIN_GROUP_KEYS.forEach(groupKey => renderBulletinGroupBoard(groupKey));
-  startAllBulletinAutoRotate();
 }
 
+// All three rankings are on screen at once - no tabs, no rotation.
 function renderBulletinGroupBoard(groupKey) {
   const suffix = groupKey === 'PICK_GROUP' ? 'PICK' : 'CHECK';
-  const podium = document.getElementById(`bulletin-podium-${suffix}`);
-  updateBulletinFilterButtons(groupKey);
+  const board = document.getElementById(`bulletin-podium-${suffix}`);
+  if (!board) return;
+  const active = computeBulletinEntries(groupKey).filter(e => e.hasActivity && e.qtyLines > 0);
+  const medals = ['🥇', '🥈', '🥉'];
 
-  const rankMetric = bulletinRankMetric[groupKey];
-
-  // --- Compute metrics for every personnel in THIS pool, then rank the FULL pool. ---
-  let entries = computeBulletinEntries(groupKey);
-
-  entries.sort((a, b) => {
-    if (a.hasActivity !== b.hasActivity) return a.hasActivity ? -1 : 1;
-    if (!a.hasActivity) return a.name.localeCompare(b.name);
-    switch (rankMetric) {
-      case 'speed': {
-        const av = a.speedPct, bv = b.speedPct;
-        if (av == null && bv == null) return 0;
-        if (av == null) return 1;
-        if (bv == null) return -1;
-        return bv - av;
-      }
-      case 'accuracy': {
-        const av = a.accuracyPct, bv = b.accuracyPct;
-        if (av == null && bv == null) return 0;
-        if (av == null) return 1;
-        if (bv == null) return -1;
-        return bv - av;
-      }
-      default: return b.productivityPct - a.productivityPct; // 'productivity'
-    }
-  });
-  entries = entries.map((e, i) => ({ ...e, rank: i + 1 }));
-
-  // --- Top-3 podium cards, only for ranks that actually have logged activity —
-  if (podium) {
-    const podiumMedals = ['🥇', '🥈', '🥉'];
-    const podiumClasses = ['lb-rank-1', 'lb-rank-2', 'lb-rank-3'];
-    const top3 = entries.slice(0, 3).filter(e => e.hasActivity);
-    if (!top3.length) {
-      podium.innerHTML = '<p class="text-[11px] text-slate-600 italic col-span-3">No personnel on file for this pool yet.</p>';
-    } else {
-      podium.innerHTML = top3.map((e, i) => {
-        let headline, headlineColor, subline;
-        if (rankMetric === 'speed') {
-          headline = e.speedPct == null ? '—' : `${e.speedPct.toFixed(0)}%`;
-          headlineColor = e.speedPct == null ? 'text-slate-500' : e.speedPct >= 100 ? 'text-emerald-400' : e.speedPct >= 80 ? 'text-amber-400' : 'text-rose-400';
-          subline = `${fmtNum(e.volume)} units`;
-        } else if (rankMetric === 'accuracy') {
-          headline = e.accuracyPct == null ? '—' : `${e.accuracyPct.toFixed(1)}%`;
-          headlineColor = e.accuracyPct == null ? 'text-slate-500' : e.accuracyPct >= 98 ? 'text-emerald-400' : e.accuracyPct >= 90 ? 'text-amber-400' : 'text-rose-400';
-          subline = `${fmtNum(e.volume)} units graded`;
-        } else {
-          headline = `${e.productivityPct.toFixed(1)}%`; headlineColor = e.productivityPct >= 100 ? 'text-emerald-400' : e.productivityPct >= 70 ? 'text-amber-400' : 'text-rose-400'; subline = `${fmtNum(e.volume)} units`;
-        }
-        return `
-        <div class="lb-row ${podiumClasses[i]} rounded-xl p-4 flex items-center gap-3">
-          <div class="text-3xl leading-none">${podiumMedals[i]}</div>
+  board.innerHTML = TOP3_METRICS.map(m => {
+    const top = active.filter(e => e[m.key] != null && e[m.key] > 0)
+      .sort((a, b) => (b[m.key] - a[m.key]) || (b.volume - a.volume) || a.name.localeCompare(b.name))
+      .slice(0, 3);
+    const cards = medals.map((medal, i) => {
+      const e = top[i];
+      if (!e) return `
+        <div class="lb-row lb-rank-${i + 1} rounded-xl p-4 flex items-center gap-3">
+          <div class="text-3xl leading-none">${medal}</div>
+          <div class="text-slate-600 font-bold">—</div>
+        </div>`;
+      const v = e[m.key];
+      const color = v >= m.good ? 'text-emerald-400' : v >= m.ok ? 'text-amber-400' : 'text-rose-400';
+      return `
+        <div class="lb-row lb-rank-${i + 1} rounded-xl p-4 flex items-center gap-3">
+          <div class="text-3xl leading-none">${medal}</div>
           <div class="flex-1 min-w-0">
-            <div class="font-bold text-slate-100 truncate">${e.name}</div>
-            <div class="text-[10px] text-slate-400 mt-0.5">${e.roles.map(r => `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold mr-1 ${roleBadgeClass(r)}">${r}</span>`).join('') || '—'}</div>
+            <div class="font-bold text-slate-100 break-words">${e.name}</div>
+            <div class="mt-0.5">${e.roles.map(r => `<span class="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold mr-1 ${roleBadgeClass(r)}">${r}</span>`).join('') || '—'}</div>
           </div>
           <div class="text-right">
-            <div class="font-mono font-extrabold text-lg ${headlineColor}">${headline}</div>
-            <div class="text-[10px] text-slate-500">${subline}</div>
+            <div class="font-mono font-extrabold text-lg ${color}">${v.toFixed(m.digits)}%</div>
+            <div class="text-[10px] text-slate-500">${fmtNum(e.volume)} ${m.unit}</div>
           </div>
         </div>`;
-      }).join('');
-    }
-  }
-
-  renderBulletinTrendChart(groupKey);
-}
-
-// --- Shared Chart.js helper: creates/replaces a chart on a canvas, destroying
-const _chartInstances = {};
-function upsertChart(id, config) {
-  const canvas = document.getElementById(id);
-  if (!canvas || typeof Chart === 'undefined') return;
-  if (_chartInstances[id]) _chartInstances[id].destroy();
-  _chartInstances[id] = new Chart(canvas.getContext('2d'), config);
-}
-const CHART_AXIS_OPTS = { ticks: { color: '#647089', font: { size: 9 } }, grid: { color: '#1a2436' } };
-
-// --- 14-day trend chart (replaces the old per-personnel table): one line each
-let bulletinTrendCache = { key: null, promise: null };
-let bulletinTrendFetchAllowed = false; // true only while an admin's manual refresh is rendering
-
-async function renderBulletinTrendChart(groupKey) {
-  const suffix = groupKey === 'PICK_GROUP' ? 'PICK' : 'CHECK';
-  const canvas = document.getElementById(`bulletin-trend-chart-${suffix}`);
-  if (!canvas || typeof Chart === 'undefined') return;
-
-  // Today only: reuse the already-loaded day (no extra Supabase pull of previous dates).
-  const days = [defaultOperationalDateStr()];
-  const logs = bulletinRawData;
-
-  const byDay = {};
-  days.forEach(ds => byDay[ds] = []);
-  logs.forEach(l => {
-    const t = new Date(l.start_time);
-    const bucket = new Date(t);
-    if (t.getHours() < 5) bucket.setDate(bucket.getDate() - 1);
-    const ds = `${bucket.getFullYear()}-${String(bucket.getMonth() + 1).padStart(2, '0')}-${String(bucket.getDate()).padStart(2, '0')}`;
-    if (byDay[ds]) byDay[ds].push(l);
-  });
-
-  const groupRoles = ROLE_GROUPS[groupKey].roles;
-  const metricsByDay = days.map(ds => computeGroupDayMetrics(byDay[ds], groupKey, groupRoles));
-
-  upsertChart(`bulletin-trend-chart-${suffix}`, {
-    type: 'line',
-    data: {
-      labels: days.map(dd => dd.slice(5)),
-      datasets: [
-        { label: 'Productivity %', data: metricsByDay.map(mm => mm.productivityPct == null ? null : +mm.productivityPct.toFixed(1)), borderColor: '#2dd4bf', backgroundColor: 'rgba(45,212,191,.08)', tension: .3, spanGaps: true, fill: true },
-        { label: 'Speed %', data: metricsByDay.map(mm => mm.speedPct == null ? null : +mm.speedPct.toFixed(1)), borderColor: '#f59e0b', backgroundColor: 'transparent', tension: .3, spanGaps: true },
-        { label: 'Accuracy %', data: metricsByDay.map(mm => mm.accuracyPct == null ? null : +mm.accuracyPct.toFixed(1)), borderColor: '#60a5fa', backgroundColor: 'transparent', tension: .3, spanGaps: true }
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { labels: { color: '#93a1b8', font: { size: 10 } } } },
-      scales: { x: CHART_AXIS_OPTS, y: { ...CHART_AXIS_OPTS, beginAtZero: true, suggestedMax: 150 } }
-    }
-  });
-}
-
-function computeGroupDayMetrics(dayLogsAll, groupKey, groupRoles) {
-  const completedAll = dayLogsAll.filter(l => l.status === 'Completed');
-  const groupLogs = completedAll.filter(l => groupRoles.includes(l.role));
-  if (!groupLogs.length) return { productivityPct: null, speedPct: null, accuracyPct: null };
-
-  const byPerson = {};
-  groupLogs.forEach(l => { const k = l.personnel_name || '—'; (byPerson[k] = byPerson[k] || []).push(l); });
-  const prodPcts = Object.values(byPerson).map(personLogs => {
-    const mins = sumGroupMinutes(personLogs);
-    return mins > 0 ? (mins / 60 / STANDARD_DAILY_HOURS) * 100 : 0;
-  }).filter(p => p > 0);
-  const productivityPct = prodPcts.length ? prodPcts.reduce((s, p) => s + p, 0) / prodPcts.length : null;
-
-  const speedPct = averageSpeedPctForLogs(groupLogs);
-
-  let gradedVol = 0, gradedDiscVol = 0;
-  if (groupKey === 'PICK_GROUP') {
-    const stagingLogsForDay = completedAll.filter(l => l.role === 'Staging Checker');
-    const seenSO = new Set();
-    groupLogs.filter(l => l.role === 'Picker').forEach(mline => {
-      if (seenSO.has(mline.so_number)) return;
-      seenSO.add(mline.so_number);
-      gradedVol += parseFloat(mline.total_qty) || 0;
-      const stageLog = stagingLogsForDay.find(l => l.so_number === mline.so_number);
-      if (stageLog && stageLog.discrepancy_qty) gradedDiscVol += parseFloat(stageLog.discrepancy_qty) || 0;
-    });
-  } else {
-    groupLogs.filter(l => l.role === 'Staging Checker' || l.role === 'Outbound Checker').forEach(mline => {
-      gradedVol += parseFloat(mline.total_qty) || 0;
-      gradedDiscVol += parseFloat(mline.discrepancy_qty) || 0;
-    });
-  }
-  const accuracyPct = gradedVol > 0 ? Math.max(0, Math.min(100, ((gradedVol - gradedDiscVol) / gradedVol) * 100)) : null;
-
-  return { productivityPct, speedPct, accuracyPct };
+    }).join('');
+    return `
+      <div class="space-y-1.5">
+        <p class="text-[11px] uppercase tracking-wider text-slate-400 font-bold">${m.label} — Top 3</p>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">${cards}</div>
+      </div>`;
+  }).join('');
 }
 
 // --- EGRESS GUARD ---------------------------------------------------------
