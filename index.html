@@ -32,6 +32,17 @@
   --color-emerald-400: #2dd4bf;
   --color-emerald-300: #6ee7d8;
 }
+
+  /* --- Leaderboard effects: CSS only, no network use --- */
+  @media screen and (prefers-reduced-motion: no-preference) {
+    .fx-card{animation:fxIn .45s ease-out backwards}
+    .fx-gold{position:relative;overflow:hidden}
+    .fx-gold::after{content:"";position:absolute;top:0;bottom:0;left:0;width:35%;pointer-events:none;
+      background:linear-gradient(100deg,transparent,rgba(245,184,61,.28),transparent);
+      transform:translateX(-120%) skewX(-18deg);animation:fxShine 7s ease-in-out 1.2s infinite}
+  }
+  @keyframes fxIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+  @keyframes fxShine{0%{transform:translateX(-120%) skewX(-18deg)}22%,100%{transform:translateX(420%) skewX(-18deg)}}
 </style>
 
 <style>
@@ -2996,8 +3007,8 @@ function renderBulletinGroupBoard(groupKey) {
     const cards = medals.map((medal, i) => {
       const e = top[i];
       const first = i === 0;
-      const box = `lb-row lb-rank-${i + 1} rounded-xl px-3 ${first ? 'py-3' : 'py-2'} flex items-center gap-3`;
-      const gold = first ? 'style="border:2px solid #f5b83d"' : '';
+      const box = `fx-card ${first ? 'fx-gold' : ''} lb-row lb-rank-${i + 1} rounded-xl px-3 ${first ? 'py-3' : 'py-2'} flex items-center gap-3`;
+      const gold = `style="animation-delay:${i * 120}ms;${first ? 'border:2px solid #f5b83d' : ''}"`;
       const medalHtml = `<div class="${first ? 'text-3xl' : 'text-xl'} leading-none">${medal}</div>`;
       if (!e) return `<div class="${box}" ${gold}>${medalHtml}<div class="text-slate-600 font-bold">—</div></div>`;
       const v = e[m.key];
@@ -3010,7 +3021,7 @@ function renderBulletinGroupBoard(groupKey) {
             <div class="mt-0.5">${e.roles.map(r => `<span class="inline-block px-1.5 py-0.5 rounded text-xs font-semibold mr-1 ${roleBadgeClass(r)}">${r}</span>`).join('') || '—'}</div>
           </div>
           <div class="text-right">
-            <div class="font-mono font-extrabold ${first ? 'text-2xl' : 'text-base'} ${color}">${v.toFixed(m.digits)}%</div>
+            <div class="font-mono font-extrabold ${first ? 'text-2xl' : 'text-base'} ${color}" data-count="${v}" data-digits="${m.digits}">${v.toFixed(m.digits)}%</div>
             <div class="text-xs text-slate-400">${fmtNum(e.volume)} ${m.unit}</div>
           </div>
         </div>`;
@@ -3022,6 +3033,21 @@ function renderBulletinGroupBoard(groupKey) {
       </div>`;
   }).join('');
   board.innerHTML = `<div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">${columns}</div>`;
+  countUpScores(board);
+}
+
+function countUpScores(root) {
+  if (document.visibilityState !== 'visible' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const els = [...root.querySelectorAll('[data-count]')];
+  let start = null;
+  const step = now => {
+    if (start === null) start = now;
+    const t = Math.min(1, (now - start) / 900);
+    const ease = 1 - Math.pow(1 - t, 3);
+    els.forEach(el => { el.textContent = (Number(el.dataset.count) * ease).toFixed(Number(el.dataset.digits)) + '%'; });
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
 }
 
 // --- EGRESS GUARD ---------------------------------------------------------
